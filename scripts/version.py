@@ -87,7 +87,8 @@ def set_version(root, new):
         if not pattern.search(content):
             raise ValueError(f"{path.relative_to(root)} does not contain version {old}")
         if old != new:
-            path.write_text(pattern.sub(new, content), encoding="utf-8", newline="")
+            with open(path, "w", encoding="utf-8", newline="") as handle:
+                handle.write(pattern.sub(new, content))
             changed.append(path)
     for name in ("template.json", "package.json"):
         if json.loads((root / name).read_text(encoding="utf-8"))["version"] != new:
