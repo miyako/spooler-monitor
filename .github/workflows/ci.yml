@@ -28,7 +28,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Validate committed custom icons
+      - name: Validate committed icons match assets/logo.png
         run: python scripts/validate_icons.py
       - name: Static and initializer tests (no CLI toolchains)
         env:

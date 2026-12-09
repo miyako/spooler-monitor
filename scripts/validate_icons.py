@@ -55,6 +55,14 @@ def validate(root):
     directory = root / "component" / config["repository"] / "Resources"
     validate_png(directory / "logo.png")
     validate_svg(directory / "logo.svg")
+    source = root / "assets" / "logo.png"
+    if source.is_file():
+        import generate_icons
+        png = source.read_bytes()
+        if (directory / "logo.png").read_bytes() != png:
+            raise ValueError("Resources/logo.png does not match assets/logo.png: " + str(directory))
+        if (directory / "logo.svg").read_bytes() != generate_icons.wrap_svg(png):
+            raise ValueError("Resources/logo.svg does not match assets/logo.png: " + str(directory))
 
 
 def main():

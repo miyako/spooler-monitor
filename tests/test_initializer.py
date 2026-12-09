@@ -132,7 +132,7 @@ class IconTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, directory)
         (directory / "template.json").write_text(json.dumps({"repository": "demo"}))
         (directory / "assets").mkdir()
-        shutil.copy2(ROOT / "assets" / "icon-source.svg", directory / "assets" / "icon-source.svg")
+        shutil.copy2(ROOT / "assets" / "logo.png", directory / "assets" / "logo.png")
         return directory, directory / "component" / "demo" / "Resources"
 
     def test_committed_custom_icons_are_valid(self):
@@ -160,7 +160,18 @@ class IconTests(unittest.TestCase):
         (resources / "logo.svg").write_text("<html/>")
         with self.assertRaisesRegex(ValueError, "root"):
             validator.validate(root)
+        logo_png = (root / "assets" / "logo.png").read_bytes()
+        tampered = bytearray(png)
+        tampered[40] ^= 0xff
+        (resources / "logo.png").write_bytes(bytes(tampered))
+        (resources / "logo.svg").write_bytes(self.load("generate_icons").wrap_svg(logo_png))
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            validator.validate(root)
+        (resources / "logo.png").write_bytes(logo_png)
         (resources / "logo.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg"/>')
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            validator.validate(root)
+        (resources / "logo.svg").write_bytes(self.load("generate_icons").wrap_svg(logo_png))
         validator.validate(root)
 
     def test_bootstrap_creates_missing_icons_but_never_overwrites(self):
