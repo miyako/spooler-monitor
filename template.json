@@ -6,6 +6,6 @@
   "cli": "spooler-monitor",
   "language": "cpp",
   "feature": "Read local printer queue status and explicitly pause or resume queue processing on macOS and Windows",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "feature_class": "Queue"
 }
