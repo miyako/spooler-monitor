@@ -2,8 +2,9 @@
 """Validate the committed component icons without requiring generator output.
 
 The committed Resources/logo.png and Resources/logo.svg are the source of truth.
-This check only requires a real PNG (signature plus a well-formed IHDR chunk) and
-a well-formed XML document whose root element is an SVG <svg> element.
+This check only requires logo.png to be a non-interlaced 512x512 8-bit RGBA PNG
+(signature plus IHDR values) and logo.svg to be a well-formed XML document whose
+root element is an SVG <svg> element.
 """
 import argparse
 import json
@@ -33,9 +34,8 @@ def validate_png(path):
     checksum = struct.unpack(">I", data[29:33])[0]
     if checksum != zlib.crc32(kind + payload) & 0xffffffff:
         raise ValueError("icon PNG IHDR checksum mismatch: " + str(path))
-    width, height = struct.unpack(">II", payload[:8])
-    if width == 0 or height == 0:
-        raise ValueError("icon PNG has zero dimensions: " + str(path))
+    if struct.unpack(">IIBBBBB", payload) != (512, 512, 8, 6, 0, 0, 0):
+        raise ValueError("icon PNG must be a non-interlaced 512x512 8-bit RGBA PNG: " + str(path))
 
 
 def validate_svg(path):

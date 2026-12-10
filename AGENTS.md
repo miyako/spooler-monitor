@@ -608,7 +608,7 @@ cross-build or optional skipped workflow as passed.
 The committed `component/<name>/Resources/logo.png` and `logo.svg` are the
 **source of truth**; custom hand-made artwork is kept as-is and is never required
 to byte-match generator output. `python3 scripts/validate_icons.py` only checks
-that `logo.png` is a real PNG (signature plus valid IHDR) and `logo.svg` is
+that `logo.png` is a non-interlaced 512x512 8-bit RGBA PNG and `logo.svg` is
 well-formed XML with an SVG `<svg>` root. When `assets/logo.png` is present,
 validation also requires `Resources/logo.png` to be a byte copy and
 `Resources/logo.svg` to be the 64x64 PNG-in-SVG wrapper of those exact bytes.
