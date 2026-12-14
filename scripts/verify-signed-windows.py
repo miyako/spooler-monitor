@@ -30,7 +30,7 @@ RUN_PATHS = {
 }
 CENTRAL_WORKFLOW = (
     "miyako/4d-windows-signing/.github/workflows/sign-windows.yml"
-    "@003744db9d8edced2730d79ad3282e450ecf9b38"
+    "@64b109de5473650452815bffe045dc2006abfaf4"
 )
 CENTRAL_POLICY = "miyako/4d-windows-signing@refs/heads/main"
 PUBLISHER_SUBJECT = (
