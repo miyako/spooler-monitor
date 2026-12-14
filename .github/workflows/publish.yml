@@ -85,6 +85,20 @@ jobs:
         with:
           name: component-resources
           path: build/resources
+      - name: Restore validated native resources
+        shell: python
+        run: |
+          import pathlib, shutil, sys
+          sys.path.insert(0, "scripts")
+          from ci_config import load_config
+          from package_component import validate_resources
+          config = load_config(initialized=True)
+          component = pathlib.Path("component") / config["repository"]
+          destination = component / "Resources" / "bin"
+          shutil.copytree("build/resources", destination, dirs_exist_ok=True)
+          mac, windows = validate_resources(component, config["cli"])
+          mac.chmod(0o755)
+          windows.chmod(0o755)
       - name: Verify pre-sign Windows executable provenance
         env:
           GITHUB_REPOSITORY: ${{ github.repository }}
