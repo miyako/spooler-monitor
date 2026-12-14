@@ -21,6 +21,7 @@ from ci_config import ROOT, TARGETS, load_config, release_tag
 from native_dependencies import inspect
 from package_component import package, unpack_for_test, validate_compile, validate_resources, write_zip
 from test_4d import test_4d, validate_status
+import windows_signing
 
 
 SECRETS = ("APPLE_DEVELOPER_ID_CERTIFICATE", "APPLE_DEVELOPER_ID_CERTIFICATE_PASSWORD",
@@ -177,6 +178,57 @@ def code_paths(component, cli):
     return sorted(found, key=lambda name: (not name.startswith("Libraries/"), name))
 
 
+def verify_windows_signature(root, component, config):
+    """Validate the centrally signed Windows executable and its shipped evidence.
+
+    The pre-sign assembly manifest keeps the CI-built bytes; the signed
+    transformation is bound by the central evidence chain, never by
+    rewriting a digest marker.
+    """
+    windows = component / "Resources" / "bin" / "Windows" / (config["cli"] + ".exe")
+    evidence_path = windows.with_suffix(".exe.signing-evidence.json")
+    for path in (windows, evidence_path):
+        if not path.is_file() or path.is_symlink():
+            raise ValueError("centrally signed Windows executable and evidence are required")
+    evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
+    item = windows_signing.validate_evidence(evidence, config)
+    status_path = Path(root) / "build" / "windows-signing-status.json"
+    if not status_path.is_file() or status_path.is_symlink():
+        raise ValueError("build/windows-signing-status.json is required before signing the release")
+    status = json.loads(status_path.read_text(encoding="utf-8"))
+    manifest = json.loads((component / "Resources" / "bin" / "assembly-manifest.json")
+                          .read_text(encoding="utf-8"))
+    unsigned_hash = manifest["resources"]["Windows/" + config["cli"] + ".exe"]
+    signed_hash = sha256(windows)
+    if (
+        status.get("schema") != 1 or status.get("result") != "passed"
+        or status.get("repository") != config["repository"]
+        or status.get("cli") != config["cli"]
+        or status.get("commit") != commit(root)
+        or status.get("caller_workflow_ref") != windows_signing.CALLER_WORKFLOW
+        or status.get("service_workflow_ref") != windows_signing.CENTRAL_WORKFLOW
+        or status.get("policy_ref") != windows_signing.CENTRAL_POLICY
+        or not re.fullmatch(r"[0-9a-f]{40}", status.get("policy_sha", ""))
+        or status.get("service_workflow_ref") != evidence["source"]["service_workflow_ref"]
+        or status.get("policy_sha") != evidence["source"]["policy_sha"]
+        or str(status.get("run_id")) != str(evidence["source"]["run_id"])
+        or str(status.get("run_attempt")) != str(evidence["source"]["run_attempt"])
+        or status.get("unsigned", {}).get("binary_sha256") != unsigned_hash
+        or status.get("signed", {}).get("binary_sha256") != signed_hash
+        or status.get("evidence_sha256") != sha256(evidence_path)
+        or item["original_sha256"].lower() != unsigned_hash
+        or item["signed_sha256"].lower() != signed_hash
+        or unsigned_hash != manifest["native"]["windows-x64"]["binary_sha256"]
+    ):
+        raise ValueError("Windows Authenticode evidence does not bind the exact staged bytes")
+    return {"evidence_sha256": sha256(evidence_path),
+            "unsigned": {"binary_sha256": unsigned_hash},
+            "signed": {"binary_sha256": signed_hash},
+            "signature": status["signature"],
+            "run_id": status["run_id"], "run_attempt": status["run_attempt"],
+            "commit": status["commit"]}
+
+
 def verify_assembly(root, component, config):
     mac, windows = validate_resources(component, config["cli"])
     base = component / "Resources/bin"
@@ -185,8 +237,10 @@ def verify_assembly(root, component, config):
             or status.get("commit") != commit(root)
             or status.get("source_sha256") != source_digest(root)):
         raise ValueError("stale pre-sign assembly provenance")
-    if status.get("resources") != {path.relative_to(base).as_posix(): sha256(path)
-                                   for path in (mac, windows)}:
+    if set(status.get("resources", {})) != {f"macOS/{config['cli']}",
+                                            f"Windows/{config['cli']}.exe"}:
+        raise ValueError("pre-sign resources must describe exactly both native executables")
+    if status["resources"]["macOS/" + config["cli"]] != sha256(mac):
         raise ValueError("pre-sign resource hashes mismatch")
     native = status.get("native", {})
     if set(native) != set(TARGETS):
@@ -198,7 +252,11 @@ def verify_assembly(root, component, config):
                 or item.get("execution") != "passed"
                 or not re.fullmatch(r"[a-f0-9]{64}", item.get("binary_sha256", ""))):
             raise ValueError("native execution/provenance missing: " + target)
-    return status
+    summary = verify_windows_signature(root, component, config)
+    if (summary["unsigned"]["binary_sha256"] != status["resources"]["Windows/" + config["cli"] + ".exe"]
+            or summary["unsigned"]["binary_sha256"] != native["windows-x64"]["binary_sha256"]):
+        raise ValueError("Windows signature does not chain to the pre-sign build provenance")
+    return status, summary
 
 
 def repack(archive, component, original, signed_names):
@@ -285,7 +343,7 @@ def sign_release(root, tool4d):
     report_path.unlink(missing_ok=True)
     source_component = root / "component" / config["repository"]
     validate_compile(root, source_component, config["repository"])
-    provenance = verify_assembly(root, source_component, config)
+    provenance, windows = verify_assembly(root, source_component, config)
     source_report = json.loads((root / "build/source-host-status.json").read_text())
     contract = json.loads((root / "tests/host/contract.json").read_text())
     validate_status(source_report, contract, False)
@@ -335,11 +393,14 @@ def sign_release(root, tool4d):
         "pre_sign": {"archive_sha256": unsigned_hash, "assembly": provenance,
                      "compile": json.loads((root / "build/compile-status.json").read_text())},
         "signed_code": code, "files": final_inventory, "notarization": notary,
+        "windows_signing": windows,
         "ticket_delivery": "Apple online lookup; ZIP, bare CLI and dylib cannot be stapled",
         "steps": {
             "source_host_macos_arm64": {"status": "passed", "report": source_report},
             "compiled_host_macos_arm64": {"status": "passed", "report": host},
             "gatekeeper_cli": assessment,
+            "windows_codesign": {"status": "passed", "command": "central reusable workflow",
+                                 "report": windows},
             "downloaded_quarantine": {"status": "not_run", "reason": "no downloaded-user quarantine test"},
             "stapling": {"status": "not_run", "reason": "ZIP and bare code do not support stapling"},
             "macos_x64_4d": {"status": "not_run", "reason": "runtime unavailable"},
@@ -412,6 +473,35 @@ def verify_report(root):
                            "bytes": entry.file_size, "mode": (entry.external_attr >> 16) & 0o777}
     if files != report.get("files"):
         raise ValueError("final signed inventory mismatch")
+    windows = report.get("windows_signing", {})
+    steps = report.get("steps", {})
+    if (steps.get("windows_codesign", {}).get("status") != "passed"
+            or steps.get("windows_codesign", {}).get("report") != windows):
+        raise ValueError("Windows Authenticode step evidence missing")
+    executable = "Resources/bin/Windows/" + config["cli"] + ".exe"
+    evidence_name = executable + ".signing-evidence.json"
+    unsigned_hash = report["pre_sign"]["assembly"]["resources"]["Windows/" + config["cli"] + ".exe"]
+    if (
+        windows.get("evidence_sha256") != files.get(evidence_name, {}).get("sha256")
+        or windows.get("signed", {}).get("binary_sha256")
+        != files.get(executable, {}).get("sha256")
+        or windows.get("unsigned", {}).get("binary_sha256") != unsigned_hash
+        or windows.get("signature", {}).get("valid") is not True
+        or windows.get("signature", {}).get("timestamped") is not True
+        or windows.get("signature", {}).get("subject") != windows_signing.PUBLISHER_SUBJECT
+        or windows.get("signature", {}).get("profile_eku") != windows_signing.PROFILE_EKU
+        or windows.get("signature", {}).get("signer_root_sha256")
+        != windows_signing.SIGNER_ROOT_SHA256
+        or windows.get("signature", {}).get("timestamp_root_sha256")
+        != windows_signing.TIMESTAMP_ROOT_SHA256
+    ):
+        raise ValueError("signed Windows executable evidence does not match the final ZIP bytes")
+    with zipfile.ZipFile(archive) as packed:
+        evidence = json.loads(packed.read(config["repository"] + ".4dbase/" + evidence_name))
+    item = windows_signing.validate_evidence(evidence, config)
+    if (item["signed_sha256"].lower() != files[executable]["sha256"]
+            or item["original_sha256"].lower() != unsigned_hash):
+        raise ValueError("shipped Windows evidence does not bind the final signed bytes")
     return report
 
 

@@ -63,8 +63,55 @@ jobs:
     with:
       ref: ${{ needs.version.outputs.sha }}
 
-  publish:
+  windows-unsigned:
     needs: [version, native]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+      artifact-digest: ${{ steps.unsigned.outputs.artifact-digest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: component-resources
+          path: build/resources
+      - name: Verify pre-sign Windows executable provenance
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: python scripts/windows_signing.py --verify-unsigned
+      - name: Upload the raw unsigned Windows executable
+        id: unsigned
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/resources/Windows/spooler-monitor.exe
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  windows-signing:
+    needs: [version, windows-unsigned]
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    uses: miyako/4d-windows-signing/.github/workflows/sign-windows.yml@64b109de5473650452815bffe045dc2006abfaf4
+    with:
+      unsigned-artifact-id: ${{ needs.windows-unsigned.outputs.artifact-id }}
+      unsigned-artifact-digest: ${{ needs.windows-unsigned.outputs.artifact-digest }}
+
+  publish:
+    needs: [version, native, windows-unsigned, windows-signing]
     runs-on: macos-15
     timeout-minutes: 60
     permissions:
@@ -74,6 +121,10 @@ jobs:
       SHA: ${{ needs.version.outputs.sha }}
       TOOL4D_URL: ${{ vars.TOOL4D_URL }}
       TOOL4D_SHA256: ${{ vars.TOOL4D_SHA256 }}
+      UNSIGNED_ARTIFACT_ID: ${{ needs.windows-unsigned.outputs.artifact-id }}
+      UNSIGNED_ARTIFACT_DIGEST: ${{ needs.windows-unsigned.outputs.artifact-digest }}
+      SIGNED_ARTIFACT_ID: ${{ needs.windows-signing.outputs.signed-artifact-id }}
+      SIGNED_ARTIFACT_DIGEST: ${{ needs.windows-signing.outputs.signed-artifact-digest }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -99,6 +150,16 @@ jobs:
           mac, windows = validate_resources(component, config["cli"])
           mac.chmod(0o755)
           windows.chmod(0o755)
+      - name: Download the centrally signed Windows artifact
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.windows-signing.outputs.signed-artifact-id }}
+          path: build/windows-signed
+          merge-multiple: true
+      - name: Verify and stage the signed Windows executable
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/windows_signing.py --artifact-dir build/windows-signed
       - name: Download SHA-256-verified tool4D
         run: python scripts/ci_config.py download-tool4d
       - name: Test interpreted component from a real 4D host
@@ -146,4 +207,4 @@ jobs:
             exit 1
           fi
           gh release create "$VERSION" dist/*.zip dist/*.signing.json --target "$SHA" --title "$VERSION" \
-            --notes "Compiled 4D component with Developer ID signed and Apple-notarized macOS CLI and native library, plus x64 Windows CLI. See the signing report for hashes and platform limitations."
+            --notes "Compiled 4D component with Developer ID signed and Apple-notarized macOS CLI and native library, plus Authenticode-signed x64 Windows CLI via the central signing service. See the signing report for hashes and platform limitations."

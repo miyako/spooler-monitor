@@ -200,7 +200,11 @@ The only release workflow is `.github/workflows/publish.yml`. Open
 existing `X.Y.Z` tag (legacy `v0.1.0` is read, so the next releases are
 `0.1.1` / `0.2.0` / `1.0.0`), writes it into the version files with
 `scripts/version.py`, commits it to `main`, builds the native CLIs through the
-reusable `ci.yml`, compiles, signs and notarizes the component with
+reusable `ci.yml`, has the unsigned Windows executable Authenticode signed
+centrally through the `miyako/4d-windows-signing` reusable workflow (Azure
+Trusted Signing, policy-allowlisted and OIDC-bound), stages the verified signed
+bytes and `Resources/bin/Windows/spooler-monitor.exe.signing-evidence.json`
+before compilation, compiles, signs and notarizes the component with
 `scripts/sign_release.py`, host-tests the final ZIP, then creates the bare tag
 `X.Y.Z` (no `v`) and a GitHub release named `X.Y.Z` with
 `dist/spooler-monitor.zip` and `dist/spooler-monitor.signing.json`.
@@ -223,33 +227,44 @@ The required order is:
 1. Native same-ref builds/tests and manifest-validated assembly, then real
    source-host tests, real compilation and strict input/output digest marker
    validation.
-2. Package an unsigned intermediate; unpack its compiled `.4dbase` into a
+2. In Publish only, upload the unsigned Windows executable uncompressed as
+   `windows-unsigned-<run_id>-<run_attempt>`, have it centrally Authenticode
+   signed, verify the returned artifact with `scripts/windows_signing.py`
+   (exact layout, run/digest/OIDC binding, evidence hashes, PE and signature
+   validity) and stage the signed bytes plus evidence JSON before compilation.
+   Regular CI and local builds stay unsigned; no new repository secret is
+   needed (the signing job uses the built-in `GITHUB_TOKEN` with
+   `id-token: write`).
+3. Package an unsigned intermediate; unpack its compiled `.4dbase` into a
    separate signing stage. Sign only the universal macOS CLI and generated
    `Libraries` Mach-O dylib with hardened runtime and secure timestamp, without
    extra entitlements. Do not sign the `.4DZ` or arbitrary resources.
-3. Deterministically produce final `dist/spooler-monitor.zip`, preserving the
-   `.4DZ`, Windows executable and all non-code resource bytes, ZIP directory
-   records and executable modes.
-4. Submit that final ZIP to `notarytool` and require **Accepted**. Verify strict
+4. Deterministically produce final `dist/spooler-monitor.zip`, preserving the
+   `.4DZ`, the centrally signed Windows executable and its evidence JSON, all
+   other non-code resource bytes, ZIP directory records and executable modes.
+5. Submit that final ZIP to `notarytool` and require **Accepted**. Verify strict
    code signatures, team, secure timestamp and hardened runtime on every
    architecture, reporting CLI and dylib checks separately. Perform online
    Gatekeeper CLI assessment only where the actual tool supports it; unavailable
    assessment is `not_run`, never an inferred pass.
-5. Run real compiled-host tests against the **exact final ZIP's** unpacked
+6. Run real compiled-host tests against the **exact final ZIP's** unpacked
    component after signing. Record final signed-byte inventory and evidence in
    `dist/spooler-monitor.signing.json`, bound to the final ZIP SHA256, original
    unsigned ZIP SHA256 and native pre-sign manifests.
 
 Source/build manifests and the compile marker remain unchanged pre-sign
-evidence. Signed final hashes are separate; never rewrite a marker to approve
-modified bytes. ZIPs and bare CLI/dylib files cannot be stapled: notarization
-uses Apple's online ticket lookup, with **no offline stapled guarantee** and
-no arbitrary DMG added as a workaround.
+evidence; the signed Windows bytes are bound through the shipped central
+signing evidence, never by rewriting a marker. Signed final hashes are
+separate; never rewrite a marker to approve modified bytes. ZIPs and bare
+CLI/dylib files cannot be stapled: notarization uses Apple's online ticket
+lookup, with **no offline stapled guarantee** and no arbitrary DMG added as a
+workaround.
 
-Current signing, notarization, online Gatekeeper and final signed-ZIP host
-evidence is **`not_run`**; registered secrets and these instructions do not
-prove an Accepted submission. Native Intel/Windows 4D loading, live queue
-mutations and published dependency-manager installation remain `not_run`
+Current signing, notarization, online Gatekeeper, central Windows Authenticode
+signing and final signed-ZIP host evidence is **`not_run`**; registered
+secrets, the policy enrollment and these instructions do not prove an Accepted
+submission or a Trusted Signing run. Native Intel/Windows 4D loading, live
+queue mutations and published dependency-manager installation remain `not_run`
 unless separately executed and recorded. Unsigned local acceptance does not
 satisfy the signed release gates.
 

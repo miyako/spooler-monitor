@@ -486,7 +486,12 @@ no version/validation input. Publish:
    `package.json`, the CLI source/README, the feature class/doc and host
    fixtures), runs static tests and commits `Set version X.Y.Z` to `main`;
 3. reuses `ci.yml` (`workflow_call` with that commit) for the native matrix and
-   assembly, then runs the source host test, real compilation, unsigned
+   assembly, uploads the unsigned `spooler-monitor.exe` as
+   `windows-unsigned-<run_id>-<run_attempt>`, has it centrally Authenticode
+   signed through the `miyako/4d-windows-signing` reusable workflow (policy
+   allowlist, OIDC-bound, evidence-producing), stages the verified signed bytes
+   and `Resources/bin/Windows/spooler-monitor.exe.signing-evidence.json` before
+   compilation, then runs the source host test, real compilation, unsigned
    intermediate packaging and `scripts/sign_release.py` signing/notarization/
    final-ZIP host test (section 8);
 4. only then creates the bare tag `X.Y.Z` (**no `v` prefix**) at that commit and
@@ -517,6 +522,7 @@ The helper's JSON statuses are strictly `passed` / `failed` / `not_run`.
 | ZIP/package integrity | Names, source stripping, modes, explicit directories, libraries | Not runtime loading |
 | Compiled 4D host | Unpacked artifact, fresh report, compiled mode true | Intel/Windows 4D remain separate checks |
 | Dependency-manager install | Actual published asset download/load | Manual local install is not this check |
+| Windows Authenticode | Central signing-service evidence binding unsigned/signed SHA256, staged `build/windows-signing-status.json`, shipped evidence JSON and final-ZIP byte match | Requires the enrolled policy and a Publish run; local/CI checks stay unsigned |
 | Signing/notarization | Final signed artifact checks and Accepted notarization | Required for this destination's signed pipeline; unsigned local checks remain separate |
 
 Summarize revision/input digest, language, tool versions/platform, exact commands,
@@ -633,11 +639,20 @@ Never claim this deterministic file-presence check is a legal audit.
 ### Destination-specific signed release contract
 
 Signing implementation is authorized for `miyako/spooler-monitor` through
-`scripts/sign_release.py` and `.github/workflows/publish.yml` (**Publish**,
-single `mode: patch | minor | major` input). These destination instructions
-supersede the template's historical unsigned release/seven-secret guidance.
-They do **not** authorize running Publish, tag creation or merge in the
-current task.
+`scripts/sign_release.py`, `scripts/windows_signing.py` and
+`.github/workflows/publish.yml` (**Publish**, single `mode: patch | minor |
+major` input). These destination instructions supersede the template's
+historical unsigned release/seven-secret guidance. They do **not** authorize
+running Publish, tag creation or merge in the current task.
+
+The Windows x64 executable is centrally Authenticode signed in Publish through
+the reusable workflow in `miyako/4d-windows-signing` (Azure Trusted Signing,
+subject `CN=株式会社フォーディー・ジャパン, …`), before compilation. The repository must
+remain enrolled in that service's `policy/signing-policy.json` allowlist with
+the exact `repository_id`/`owner_id`/caller-workflow/OIDC values that
+`scripts/windows_signing.py` verifies. Regular CI stays unsigned: the central
+service only accepts `workflow_dispatch` on `refs/heads/main` from the
+allowlisted Publish workflow. Local acceptance never signs Windows binaries.
 
 Signing is not a prerequisite for the generic unsigned local
 development/package acceptance path or the free compiler. No local credentials
@@ -675,41 +690,59 @@ use or export credentials from a developer's login keychain.
    Validate native pre-sign manifests during assembly; require real source
    host execution, fresh real compilation and strict input/output digest
    marker validation before packaging an unsigned intermediate.
-2. Unpack that intermediate into a **separate staged compiled `.4dbase`**.
+2. In Publish only, upload the unsigned Windows executable as
+   `windows-unsigned-<run_id>-<run_attempt>` (uncompressed) to the central
+   reusable signing workflow; verify the returned `windows-signed-…` artifact
+   (exact layout, OIDC/workflow/run/digest binding, evidence hashes, PE and
+   signature validity via `scripts/windows_signing.py`) and stage the signed
+   bytes plus `Resources/bin/Windows/spooler-monitor.exe.signing-evidence.json`
+   **before** compilation, recording `build/windows-signing-status.json`. The
+   unsigned bytes must match the assembly's pre-sign manifest exactly; the
+   pre-sign manifests themselves are never rewritten.
+3. Unpack the staged intermediate into a **separate compiled `.4dbase`**.
    Sign only the universal macOS CLI and the generated `Libraries` Mach-O
    dylib, with hardened runtime and secure timestamp, **no extra
    entitlements**. Do not sign `.4DZ` or arbitrary resources.
-3. Deterministically repack final `dist/spooler-monitor.zip`, preserving the
-   original `.4DZ` bytes, Windows executable bytes and every non-code resource,
-   explicit nested ZIP directory records and executable modes. Source/build
-   manifests and `compile-status.json` stay unchanged as **pre-sign**
-   provenance. Signed final hashes are separate; never rewrite a digest
-   marker or native manifest to bless modified signed output.
-4. Submit the **final ZIP** to `notarytool` and require `Accepted`, failing
+4. Deterministically repack final `dist/spooler-monitor.zip`, preserving the
+   original `.4DZ` bytes, the centrally signed Windows executable bytes and
+   its evidence JSON beside them, every non-code resource, explicit nested ZIP
+   directory records and executable modes. Source/build manifests,
+   `compile-status.json` and `assembly-manifest.json` stay unchanged as
+   **pre-sign** provenance. Signed final hashes are separate and bound through
+   the shipped central evidence, never by rewriting a digest marker or native
+   manifest to bless modified signed output.
+5. Submit the **final ZIP** to `notarytool` and require `Accepted`, failing
    closed on submission/rejection/verification errors. Strictly verify code
    signatures, expected team, secure timestamp and hardened runtime on
    **every architecture** of both Mach-O files. Report the CLI and dylib
    signatures separately; CLI success is not dylib evidence.
-5. Perform online Gatekeeper CLI assessment only if the actual installed tool
+6. Perform online Gatekeeper CLI assessment only if the actual installed tool
    supports that assessment. Record command/output and unsupported checks
    truthfully as `not_run`; do not infer a Gatekeeper pass from `codesign` or
    notary acceptance.
-6. Load the **exact final ZIP's unpacked component after signing** in a real
+7. Load the **exact final ZIP's unpacked component after signing** in a real
    4D host and require fresh compiled-mode success. Do not substitute the
    source tree, unsigned intermediate or earlier host report.
-7. Record final signed-byte inventory and report in
+8. Record final signed-byte inventory and report in
    `dist/spooler-monitor.signing.json`, bound to the final ZIP SHA256,
-   original unsigned ZIP SHA256 and original native pre-sign manifests.
-   Preserve the report and final ZIP together; inspect actual evidence before
-   claiming any signing, notary, Gatekeeper or host check passed.
+   original unsigned ZIP SHA256 and original native pre-sign manifests. The
+   report includes a `windows_signing` summary and a `windows_codesign` step,
+   and `verify_report` re-checks the shipped evidence, the signed Windows
+   bytes in the final ZIP and the pre-sign manifest binding. Preserve the
+   report and final ZIP together; inspect actual evidence before claiming any
+   signing, notary, Gatekeeper or host check passed.
 
 ZIPs, bare CLI executables and dylibs cannot be stapled. This layout relies on
 Apple **online ticket lookup**, not an offline stapled guarantee. Do not invent
 an arbitrary DMG or claim an offline ticket is attached to these artifacts.
 
 Current signing, notarization, online Gatekeeper and exact final signed-ZIP
-host evidence is **`not_run`**; no successful notary submission is claimed by
-these instructions or by secret registration. Preserve distinct limitations:
+host evidence is **`not_run`**; the central Windows Authenticode signing has
+likewise never executed for this repository (the Publish pipeline is
+implemented but no Publish run has been dispatched, and the policy enrollment
+commit in `miyako/4d-windows-signing` still needs to be pushed). No successful
+notary or Trusted Signing submission is claimed by these instructions or by
+secret registration. Preserve distinct limitations:
 native Intel/Windows 4D loading, live queue mutations and published
 dependency-manager installation remain `not_run` unless actually executed.
 Unsigned local partial acceptance remains `release_ready:false` and cannot

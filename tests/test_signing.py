@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import sign_release as signing
 import native_dependencies
+import test_windows_signing
 from build_provenance import sha256, source_digest
 import test_delivery
 
@@ -216,10 +217,29 @@ class SigningTests(unittest.TestCase):
         self.assertNotIn("CODESIGN_APPLE_ID", workflow)
         for name in signing.SECRETS:
             self.assertEqual(workflow.count("${{ secrets." + name + " }}"), 1)
+        unsigned = workflow.split("  windows-unsigned:", 1)[1].split("  windows-signing:", 1)[0]
+        self.assertIn("windows_signing.py --verify-unsigned", unsigned)
+        self.assertIn("windows-unsigned-${{ github.run_id }}-${{ github.run_attempt }}", unsigned)
+        self.assertIn("compression-level: 0", unsigned)
+        self.assertIn("retention-days: 1", unsigned)
+        self.assertIn("component-resources", unsigned)
+        central_call = workflow.split("  windows-signing:", 1)[1].split("  publish:", 1)[0]
+        pin = test_windows_signing.central.CENTRAL_WORKFLOW.split("@", 1)
+        self.assertIn("uses: " + pin[0] + "@" + pin[1], central_call)
+        self.assertIn("id-token: write", central_call)
+        self.assertIn("unsigned-artifact-id: ${{ needs.windows-unsigned.outputs.artifact-id }}",
+                      central_call)
+        self.assertIn("unsigned-artifact-digest:"
+                      " ${{ needs.windows-unsigned.outputs.artifact-digest }}", central_call)
+        self.assertIn("needs: [version, native, windows-unsigned, windows-signing]",
+                      workflow.split("  publish:", 1)[1])
         publish = workflow.split("  publish:", 1)[1]
+        self.assertLess(publish.index("windows_signing.py --artifact-dir"),
+                        publish.index("compile_component.py"))
         self.assertLess(publish.index("compile_component.py"), publish.index("sign_release.py --tool4d"))
         self.assertLess(publish.index("sign_release.py --tool4d"), publish.index("sign_release.py --verify-report"))
         self.assertLess(publish.index("sign_release.py --verify-report"), publish.index("gh release create"))
+        self.assertIn("GH_TOKEN: ${{ github.token }}", publish)
 
     def test_dylib_own_install_name_is_not_a_runtime_dependency(self):
         dependency = ("library.dylib:\n"
@@ -247,20 +267,29 @@ class SignedPackageTests(unittest.TestCase):
         self.config = self.fixture.config
         (self.component / "Libraries/lib4d-arm64.dylib").write_bytes(b"\xcf\xfa\xed\xfe" + b"fixture")
         digest = source_digest(self.root)
+        windows_unsigned_hash = sha256(self.fixture.windows)
         self.provenance = {
             "schema": 1, "phase": "pre-sign", "commit": None, "source_sha256": digest,
-            "resources": {path.relative_to(self.component / "Resources/bin").as_posix(): sha256(path)
-                          for path in (self.fixture.mac, self.fixture.windows)},
+            "resources": {"macOS/" + self.config["cli"]: sha256(self.fixture.mac),
+                          "Windows/" + self.config["cli"] + ".exe": windows_unsigned_hash},
             "native": {target: {"target": target, "commit": None, "source_sha256": digest,
-                                "execution": "passed", "binary_sha256": "a" * 64}
+                                "execution": "passed",
+                                "binary_sha256": "a" * 64}
                        for target in signing.TARGETS}}
+        self.provenance["native"]["windows-x64"]["binary_sha256"] = windows_unsigned_hash
         self.manifest = self.component / "Resources/bin/assembly-manifest.json"
         self.manifest.write_text(json.dumps(self.provenance))
+        self.windows = test_windows_signing.stage_signed(self.fixture, self.config)
         self.fixture.write_status()
         self.archive = self.fixture.package()
 
     def test_pre_sign_provenance_stays_strict(self):
-        self.assertEqual(signing.verify_assembly(self.root, self.component, self.config), self.provenance)
+        status, windows = signing.verify_assembly(self.root, self.component, self.config)
+        self.assertEqual(status, self.provenance)
+        self.assertEqual(windows["unsigned"]["binary_sha256"],
+                         test_windows_signing.digest_bytes(self.windows["original"]))
+        self.assertEqual(windows["signed"]["binary_sha256"],
+                         test_windows_signing.digest_bytes(self.windows["signed"]))
         for field in ("commit", "source_sha256", "resources"):
             modified = {**self.provenance, field: "wrong"}
             self.manifest.write_text(json.dumps(modified))
@@ -272,6 +301,39 @@ class SignedPackageTests(unittest.TestCase):
             self.manifest.write_text(json.dumps(modified))
             with self.assertRaisesRegex(ValueError, "native execution"):
                 signing.verify_assembly(self.root, self.component, self.config)
+        self.manifest.write_text(json.dumps(self.provenance))
+        signing.verify_assembly(self.root, self.component, self.config)
+
+    def test_windows_signature_chain_fails_closed(self):
+        evidence_path = (self.component / "Resources/bin/Windows" /
+                         (self.config["cli"] + ".exe.signing-evidence.json"))
+        status_path = self.root / "build/windows-signing-status.json"
+        signed_bytes = self.windows["signed"]
+        evidence_bytes = evidence_path.read_bytes()
+        status_bytes = status_path.read_bytes()
+        components = (self.component / "Resources/bin/Windows" /
+                      (self.config["cli"] + ".exe"))
+        components.chmod(0o755)
+        for mutate in (
+                lambda: evidence_path.unlink(),
+                lambda: evidence_path.write_bytes(evidence_bytes.replace(b'"valid": true',
+                                                                         b'"valid": false')),
+                lambda: evidence_path.write_bytes(evidence_bytes.replace(
+                    self.windows["signed_hash"].encode(), ("0" * 64).encode())),
+                lambda: components.write_bytes(signed_bytes + b"tampered"),
+                lambda: status_path.write_bytes(status_bytes.replace(b'"result": "passed"',
+                                                                     b'"result": "failed"')),
+                lambda: status_path.write_bytes(status_bytes.replace(
+                    self.windows["signed_hash"].encode(), ("0" * 64).encode())),
+                lambda: status_path.unlink(),
+        ):
+            with self.subTest(), self.assertRaises(ValueError):
+                mutate()
+                signing.verify_assembly(self.root, self.component, self.config)
+            evidence_path.write_bytes(evidence_bytes)
+            status_path.write_bytes(status_bytes)
+            components.write_bytes(signed_bytes)
+        signing.verify_assembly(self.root, self.component, self.config)
 
     def test_repack_changes_only_reviewed_code_preserves_windows_and_4dz(self):
         component = signing.unpack_for_test(self.root, self.archive)
