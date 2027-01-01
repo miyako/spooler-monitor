@@ -348,7 +348,7 @@ class StageTests(unittest.TestCase):
         archive = self.fixture.package()
         component = signing.unpack_for_test(self.fixture.root, archive)
         target = central.evidence_target(self.fixture.root, self.config)
-        shipped = component / "Resources/bin/Windows" / target.name
+        shipped = component / "Contents/Resources/bin/Windows" / target.name
         self.assertEqual(sha256(shipped), sha256(target))
 
 

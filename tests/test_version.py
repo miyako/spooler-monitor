@@ -13,12 +13,15 @@ import version  # noqa: E402
 
 class VersionTests(unittest.TestCase):
     def test_bumps_latest_release_tag_including_legacy_prefix(self):
-        tags = ["v0.1.0", "0.0.9", "0.2.0-rc.1", "1.0.0+build", "feature", "v0.1"]
-        expected = {"patch": "0.1.1", "minor": "0.2.0", "major": "1.0.0"}
-        for mode, result in expected.items():
-            with self.subTest(mode=mode):
-                self.assertEqual(version.next_version(ROOT, mode, tags), result)
-        self.assertEqual(version.next_version(ROOT, "patch", ["0.1.1", "v0.1.0", "0.1.10"]), "0.1.11")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "template.json").write_text('{"version": "0.0.1"}\n', encoding="utf-8")
+            tags = ["v0.1.0", "0.0.9", "0.2.0-rc.1", "1.0.0+build", "feature", "v0.1"]
+            expected = {"patch": "0.1.1", "minor": "0.2.0", "major": "1.0.0"}
+            for mode, result in expected.items():
+                with self.subTest(mode=mode):
+                    self.assertEqual(version.next_version(root, mode, tags), result)
+            self.assertEqual(version.next_version(root, "patch", ["0.1.1", "v0.1.0", "0.1.10"]), "0.1.11")
 
     def test_no_tags_starts_from_configured_version(self):
         current = json.loads((ROOT / "template.json").read_text())["version"]

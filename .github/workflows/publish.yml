@@ -40,7 +40,6 @@ jobs:
         env:
           MODE: ${{ inputs.mode }}
         run: |
-          python scripts/bump_info_plist.py --mode "$MODE"
           python scripts/version.py --mode "$MODE" --write
       - name: Static tests
         env:

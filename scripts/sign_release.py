@@ -165,17 +165,19 @@ def inventory(component):
 
 
 def code_paths(component, cli):
-    expected = {f"Resources/bin/macOS/{cli}", "Libraries/lib4d-arm64.dylib"}
+    resource_root = component / "Contents" if (component / "Contents").is_dir() else component
+    prefix = "Contents/" if resource_root != component else ""
+    expected = {prefix + f"Resources/bin/macOS/{cli}", prefix + "Libraries/lib4d-arm64.dylib"}
     found = {name for name in inventory(component)
              if (component / name).read_bytes()[:4] in MACHO}
     if found != expected:
         raise ValueError("unreviewed or missing Mach-O code objects: " + repr(sorted(found)))
     # 4D's CompiledCode is not native Mach-O; reject new embedded native objects.
-    archive = component / (component.name.removesuffix(".4dbase") + ".4DZ")
+    archive = resource_root / (component.name.removesuffix(".4dbase") + ".4DZ")
     with zipfile.ZipFile(archive) as packed:
         if any(packed.read(name)[:4] in MACHO for name in packed.namelist() if not name.endswith("/")):
             raise ValueError("unreviewed native code inside .4DZ")
-    return sorted(found, key=lambda name: (not name.startswith("Libraries/"), name))
+    return sorted(found, key=lambda name: (not name.startswith(prefix + "Libraries/"), name))
 
 
 def verify_windows_signature(root, component, config):
@@ -185,7 +187,8 @@ def verify_windows_signature(root, component, config):
     transformation is bound by the central evidence chain, never by
     rewriting a digest marker.
     """
-    windows = component / "Resources" / "bin" / "Windows" / (config["cli"] + ".exe")
+    resource_root = component / "Contents" if (component / "Contents").is_dir() else component
+    windows = resource_root / "Resources" / "bin" / "Windows" / (config["cli"] + ".exe")
     evidence_path = windows.with_suffix(".exe.signing-evidence.json")
     for path in (windows, evidence_path):
         if not path.is_file() or path.is_symlink():
@@ -196,7 +199,7 @@ def verify_windows_signature(root, component, config):
     if not status_path.is_file() or status_path.is_symlink():
         raise ValueError("build/windows-signing-status.json is required before signing the release")
     status = json.loads(status_path.read_text(encoding="utf-8"))
-    manifest = json.loads((component / "Resources" / "bin" / "assembly-manifest.json")
+    manifest = json.loads((resource_root / "Resources" / "bin" / "assembly-manifest.json")
                           .read_text(encoding="utf-8"))
     unsigned_hash = manifest["resources"]["Windows/" + config["cli"] + ".exe"]
     signed_hash = sha256(windows)
@@ -231,7 +234,8 @@ def verify_windows_signature(root, component, config):
 
 def verify_assembly(root, component, config):
     mac, windows = validate_resources(component, config["cli"])
-    base = component / "Resources/bin"
+    resource_root = component / "Contents" if (component / "Contents").is_dir() else component
+    base = resource_root / "Resources/bin"
     status = json.loads((base / "assembly-manifest.json").read_text(encoding="utf-8"))
     if (status.get("schema") != 1 or status.get("phase") != "pre-sign"
             or status.get("commit") != commit(root)
@@ -379,7 +383,8 @@ def sign_release(root, tool4d):
         verify_code(component / name, values["NOTARYTOOL_TEAM_ID"], notarized=True)
         code[name]["online_notarization_ticket"] = {"status": "passed",
             "command": "codesign --verify --strict --all-architectures --check-notarization"}
-    cli = component / "Resources/bin/macOS" / config["cli"]
+    resource_root = component / "Contents" if (component / "Contents").is_dir() else component
+    cli = resource_root / "Resources/bin/macOS" / config["cli"]
     assessment = assess_cli(cli)
     host = test_4d(root, tool4d, component)
     (root / "build/compiled-host-status.json").write_text(json.dumps(host, indent=2) + "\n")
@@ -434,8 +439,8 @@ def verify_report(root):
     contract = json.loads((root / "tests/host/contract.json").read_text())
     for step, compiled in (("source_host_macos_arm64", False), ("compiled_host_macos_arm64", True)):
         validate_status(report["steps"][step]["report"], contract, compiled)
-    required = {f"Resources/bin/macOS/{config['cli']}": {"arm64", "x86_64"},
-                "Libraries/lib4d-arm64.dylib": {"arm64"}}
+    required = {f"Contents/Resources/bin/macOS/{config['cli']}": {"arm64", "x86_64"},
+                "Contents/Libraries/lib4d-arm64.dylib": {"arm64"}}
     if set(report.get("signed_code", {})) != set(required):
         raise ValueError("signed code evidence missing")
     for name, architectures in required.items():
@@ -478,7 +483,7 @@ def verify_report(root):
     if (steps.get("windows_codesign", {}).get("status") != "passed"
             or steps.get("windows_codesign", {}).get("report") != windows):
         raise ValueError("Windows Authenticode step evidence missing")
-    executable = "Resources/bin/Windows/" + config["cli"] + ".exe"
+    executable = "Contents/Resources/bin/Windows/" + config["cli"] + ".exe"
     evidence_name = executable + ".signing-evidence.json"
     unsigned_hash = report["pre_sign"]["assembly"]["resources"]["Windows/" + config["cli"] + ".exe"]
     if (

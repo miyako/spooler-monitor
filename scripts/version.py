@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import plistlib
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -68,7 +69,9 @@ def git_tags(root):
 def next_version(root, mode, tags=None):
     tags = git_tags(root) if tags is None else tags
     _, current = configured(root)
-    new = text(bump(latest(tags) or current, mode))
+    latest_release = latest(tags)
+    base = max(current, latest_release) if latest_release is not None else current
+    new = text(bump(base, mode))
     if new in tags or "v" + new in tags:
         raise ValueError(f"tag {new} already exists")
     return new
@@ -90,6 +93,18 @@ def set_version(root, new):
             with open(path, "w", encoding="utf-8", newline="") as handle:
                 handle.write(pattern.sub(new, content))
             changed.append(path)
+    info_path = root / "Info.plist"
+    if info_path.exists():
+        content = info_path.read_text(encoding="utf-8")
+        info = plistlib.loads(content.encode("utf-8"))
+        if (info.get("CFBundleShortVersionString") != old
+                or info.get("CFBundleVersion") != old):
+            raise ValueError("Info.plist versions must match " + old)
+        if not pattern.search(content):
+            raise ValueError("Info.plist does not contain version " + old)
+        if old != new:
+            info_path.write_text(pattern.sub(new, content), encoding="utf-8", newline="")
+            changed.append(info_path)
     for name in ("template.json", "package.json"):
         if json.loads((root / name).read_text(encoding="utf-8"))["version"] != new:
             raise ValueError(f"{name} version was not updated")
