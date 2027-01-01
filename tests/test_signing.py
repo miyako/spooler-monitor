@@ -36,8 +36,8 @@ def notary_log(filename, digest, package="example-component.4dbase", cli="exampl
             "ticketContents": [
                 {"path": filename + "/" + package + "/" + name,
                  "arch": arch, "digestAlgorithm": "SHA-256", "cdhash": "b" * 40}
-                for name, architectures in ((f"Resources/bin/macOS/{cli}", ("arm64", "x86_64")),
-                                            ("Libraries/lib4d-arm64.dylib", ("arm64",)))
+                for name, architectures in ((f"Contents/Resources/bin/macOS/{cli}", ("arm64", "x86_64")),
+                                            ("Contents/Libraries/lib4d-arm64.dylib", ("arm64",)))
                 for arch in architectures]}
 
 
@@ -187,7 +187,7 @@ class SigningTests(unittest.TestCase):
             altered = {**log, field: "wrong"}
             with self.subTest(field=field), self.assertRaises(ValueError):
                 signing.validate_notary_log(altered, NOTARY, "archive.zip", "a" * 64)
-        code = {"Resources/bin/macOS/example-cli": {
+        code = {"Contents/Resources/bin/macOS/example-cli": {
             "architectures": {arch: {"cdhash": "b" * 40} for arch in ("arm64", "x86_64")}}}
         signing.verify_tickets(log, code, "example-component.4dbase")
         for field in ("arch", "digestAlgorithm", "cdhash", "path"):
@@ -339,7 +339,7 @@ class SignedPackageTests(unittest.TestCase):
         component = signing.unpack_for_test(self.root, self.archive)
         original = signing.inventory(component)
         paths = signing.code_paths(component, self.config["cli"])
-        self.assertTrue(paths[0].startswith("Libraries/"))
+        self.assertTrue(paths[0].startswith("Contents/Libraries/"))
         for name in paths:
             path = component / name
             path.write_bytes(path.read_bytes() + b"signed fixture")
@@ -350,14 +350,14 @@ class SignedPackageTests(unittest.TestCase):
         unpacked = signing.unpack_for_test(self.root, self.archive)
         self.assertEqual(signing.inventory(unpacked), after)
         with zipfile.ZipFile(self.archive) as packed:
-            self.assertIn(component.name + "/Libraries/", packed.namelist())
-        (unpacked / "Resources/logo.png").write_bytes(b"tampered")
+            self.assertIn(component.name + "/Contents/Libraries/", packed.namelist())
+        (unpacked / "Contents/Resources/logo.png").write_bytes(b"tampered")
         with self.assertRaisesRegex(ValueError, "non-code"):
             signing.repack(self.archive, unpacked, after, paths)
 
     def test_unreviewed_native_code_fails_closed(self):
         component = signing.unpack_for_test(self.root, self.archive)
-        (component / "Libraries/extra.dylib").write_bytes(b"\xcf\xfa\xed\xfe")
+        (component / "Contents/Libraries/extra.dylib").write_bytes(b"\xcf\xfa\xed\xfe")
         with self.assertRaisesRegex(ValueError, "unreviewed"):
             signing.code_paths(component, self.config["cli"])
 

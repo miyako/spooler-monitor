@@ -273,7 +273,7 @@ satisfy the signed release gates.
 For an approved published version, add GitHub dependency
 `miyako/spooler-monitor` through 4D's dependency manager (20 R6 or compatible
 current LTS). Its asset must be exactly **`spooler-monitor.zip`**, containing
-`spooler-monitor.4dbase/spooler-monitor.4DZ`. Namespace remains independently
+`spooler-monitor.4dbase/Contents/spooler-monitor.4DZ`. Namespace remains independently
 `SpoolerMonitor`. For unsigned local testing, unpack the verified ZIP and copy
 `spooler-monitor.4dbase` into the host's `Components/` folder. This is not
 evidence of an actual published dependency-manager install.
