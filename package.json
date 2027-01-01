@@ -1,6 +1,6 @@
 {
   "name": "spooler-monitor",
-  "version": "21.0.0",
+  "version": "21.0.1",
   "private": true,
   "description": "Read local printer queue status and explicitly pause or resume queue processing on macOS and Windows",
   "license": "MIT",
